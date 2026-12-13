@@ -240,6 +240,50 @@ void bgrg_shm_einlesen(size_t height, size_t width){
   }
 }
 
+void allgemein_filter_vorlage_funktion(const char *new_image_sh_mem, unsigned char toBeChangedImage[hight][width], size_t hight, size_t width, int wanted_filter_array[3][3])
+{
+  unsigned char sum = 0;
+  //unsigned char new_image[hight -2][width -2];
+
+  // shm mappen für new image
+  int fd = shm_open(new_image_sh_mem, O_CREAT | O_RDWR, 0666);
+  ftruncate(fd, (height - 2) * (width - 2)); // https://oifans.cn/docs/c11/n1570.html?utm_source=chatgpt.com#6.5.6    6.5.6 Punkt 10 ist erklärung für den zugriff auf 2d array mit dem y als pointer 
+  unsigned char (*new_image)[width - 2] = mmap(NULL, (height - 2) * (width - 2), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  //
+  
+  for (size_t y = 0; y < height - 2; y++)  // hautpschleife bild y
+    {
+    for (size_t x = 0; x < width - 2; x++)  // hauptschleife bild x
+      {
+        
+      for (size_t y_f = 0; y_f < 3; y_f++)  // filter schleife bild y
+        {
+        for (size_t x_f = 0; x_f < 3; x_f++)  // filter schleife bild x
+          {
+          //onenote erklärung verwenden
+          sum +=  toBeChangedImage[y_f + y][x_f + x] * wanted_filter_array[y_f][x_f]; // 1step: aktuelles pixel mal pixel im filter rechnen  und // 2ter step: summe von multiplizieren bereich berechnen
+          }
+        }
+      new_image[y][x] = sum;  // den pixel um den der filter läuft also mittelpixel siehe onenote als neues pixel setzen in neues bild mit summe des filters!
+      sum = 0;
+    }
+  
+  }
+}
+
+
+int gaussian_blur_filter_array[3][3] = {
+    {1, 2, 1},
+    {2, 4, 2},
+    {1, 2, 1}
+};
+
+int edgeDetection_blur_filter_array[3][3] ={
+    {-1, -1, -1},
+    {-1,  8, -1},
+    {-1, -1, -1}
+};
+
 
 
 int main(void) {
@@ -277,6 +321,19 @@ int main(void) {
   original_shm_einlesen(biHeight, biWidth, &image);
 
   bgrg_shm_einlesen(biHeight, biWidth);
+
+// muss richtig aufgerufen werden:
+/*
+  int fd_imageBlauBlur = shm_open("/shm_fd_imageBlur", O_CREAT | O_RDWR, 0666);
+  ftruncate(fd_imageBlauBlur, width * height * (COMP+1));
+  unsigned char (*imageBlur)[width] = mmap(NULL, width * height * (COMP+1), PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBGRG, 0);
+
+  int fd_imageBGRG = shm_open("/shm_fd_imageBGRG", O_CREAT | O_RDWR, 0666);
+  unsigned char (*imageBGRG)[width] = mmap(NULL, width * height * (COMP+1), PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBGRG, 0);
+
+  allgemein_filter_vorlage_funktion(fd_imageBlauBlur, fd_imageBGRG, biHeight, biWidth, gaussian_blur_filter_array);
+*/
+
 
   int fd_imageBGRG = shm_open("/shm_fd_imageBGRG", O_CREAT | O_RDWR, 0666);
   unsigned char (*imageBGRG)[biWidth] = mmap(NULL, biWidth * biHeight * (COMP+1), PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBGRG, 0);
