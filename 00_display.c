@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
+#include <math.h>
 
 #define WIDTH  640
 #define HEIGHT 480
@@ -146,6 +147,55 @@ void original_shm_einlesen(size_t height, size_t width, const t_image *image){
   }
 }
 
+// aus DOku
+// https://www.geeksforgeeks.org/dsa/program-change-rgb-color-model-hsv-color-model/
+double rgb_to_hsv(unsigned char b_char, unsigned char g_char, unsigned char r_char)
+{
+
+    // R, G, B values are divided by 255
+    // to change the range from 0..255 to 0..1
+    double r = r_char / 255.0;
+    double g = g_char / 255.0;
+    double b = b_char / 255.0;
+
+    // h, s, v = hue, saturation, value
+    double cmax = fmax(r, fmax(g, b)); // maximum of r, g, b
+    double cmin = fmin(r, fmin(g, b)); // minimum of r, g, b
+    double diff = cmax - cmin; // diff of cmax and cmin.
+    double h = -1, s = -1;
+
+    // if cmax and cmax are equal then h = 0
+    if (cmax == cmin)
+        h = 0;
+
+    // if cmax equal r then compute h
+    else if (cmax == r)
+        h = fmod(60 * ((g - b) / diff) + 360, 360);
+
+    // if cmax equal g then compute h
+    else if (cmax == g)
+        h = fmod(60 * ((b - r) / diff) + 120, 360);
+
+    // if cmax equal b then compute h
+    else if (cmax == b)
+        h = fmod(60 * ((r - g) / diff) + 240, 360);
+
+    // if cmax equal zero
+    if (cmax == 0)
+        s = 0;
+    else
+        s = (diff / cmax) * 100;
+
+    // compute v
+    double v = cmax * 100;
+
+    if (s <= 25.0 || v <= 25.0) // Schwarz, grau, weiß entfernt
+        h = -1.0;
+    
+    return h;
+}
+
+
 // Grayscale: Blau, Grün, Rot, Gelb
 
 void bgrg_shm_einlesen(size_t height, size_t width){
@@ -155,40 +205,40 @@ void bgrg_shm_einlesen(size_t height, size_t width){
   ftruncate(fd_imageBGRG, width * height * (COMP+1));
   unsigned char (*imageBGRG)[width] = mmap(NULL, width * height * (COMP+1), PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBGRG, 0);
   
-  int farbe = 0;
   int wert = 0;
+  double h = 0;
 
   for (int i = 0; i < 4; i++){
     for (size_t y = 0; y < height; y++) {
       for (size_t x = 0; x < width; x++) {
-        switch (i){
-        case 0:
-              farbe = imageOriginal[y][x][0] - ((imageOriginal[y][x][1] + imageOriginal[y][x][2]) / 2);
-              break;
-        case 1: 
-              farbe = imageOriginal[y][x][1] - ((imageOriginal[y][x][0] + imageOriginal[y][x][2]) / 2);
-              break;
-        case 2: 
-              farbe = imageOriginal[y][x][2] - ((imageOriginal[y][x][0] + imageOriginal[y][x][1]) / 2);
-              break;
-        case 3: 
-              farbe = ((imageOriginal[y][x][1] + imageOriginal[y][x][2]) / 2) - imageOriginal[y][x][0];
-              break;
+        h = rgb_to_hsv(imageOriginal[y][x][0], imageOriginal[y][x][1], imageOriginal[y][x][2]);
+        wert = 0;
+        if (h >= 0){
+          switch (i){
+          case 0:
+                if (h >= 200.0 && h <= 260.0) // Bereich Blau
+                  wert = 255;
+                break;
+          case 1: 
+                if (h >= 90.0 && h <= 150.0) // Bereich Grün
+                  wert = 255;
+                break;
+          case 2: 
+                if (h >= 340.0 || h <= 20.0) // Bereich Rot
+                  wert = 255;
+                break;
+          case 3: 
+                if (h >= 40.0 && h <= 70.0) // Bereich Gelb
+                  wert = 255;
+                break;
+          }
+          imageBGRG[y+i*height][x] = wert;
         }
-        if (farbe > 0)
-          wert = farbe;
-        else
-          wert = 0;
-        imageBGRG[y+i*height][x] = wert;
       }
     }
 
   }
 }
-
-
-
-
 
 
 
