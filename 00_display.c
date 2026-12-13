@@ -95,11 +95,11 @@ t_image readFileToMemory(const char * filename){
   mm.size = ftell(fp);
   rewind(fp);
   mm.ptr = malloc(mm.size);
+  fread(mm.ptr, mm.size, 1, fp);
   mm.fileheader = (t_bmp_fileheader *) mm.ptr;
   mm.infoheader = (t_bmp_infoheader *) (mm.ptr + 14);
   mm.data = mm.ptr + mm.fileheader->bfOffBits;
   
-  fread(mm.data, mm.size, 1, fp);
   fclose(fp);
   return mm;
 }
@@ -134,7 +134,7 @@ void original_shm_einlesen(size_t height, size_t width, const t_image *image){
   unsigned char (*imageOriginal)[width][COMP] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageOriginal, 0);
 
   const uint8_t *src = (const uint8_t *)image->data;
-  size_t reihe_imageOriginal = (4 - (width * COMP) % 4) % 4;
+  size_t reihe_imageOriginal = width * COMP + (4 - (width * COMP) % 4) % 4;
 
   for (size_t y = 0; y < height; y++) {
     const uint8_t *src_row = src + y * reihe_imageOriginal;
@@ -151,22 +151,39 @@ void original_shm_einlesen(size_t height, size_t width, const t_image *image){
 void bgrg_shm_einlesen(size_t height, size_t width){
   int fd_imageOriginal = shm_open("/shm_fd_imageOriginal", O_CREAT | O_RDWR, 0666);
   unsigned char (*imageOriginal)[width][COMP] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageOriginal, 0);
-  int fd_imageBGRG = shm_open("/shm_fd_imageBGR", O_CREAT | O_RDWR, 0666);
+  int fd_imageBGRG = shm_open("/shm_fd_imageBGRG", O_CREAT | O_RDWR, 0666);
   ftruncate(fd_imageBGRG, width * height * (COMP+1));
   unsigned char (*imageBGRG)[width] = mmap(NULL, width * height * (COMP+1), PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBGRG, 0);
+  
+  int farbe = 0;
+  int wert = 0;
 
   for (int i = 0; i < 4; i++){
     for (size_t y = 0; y < height; y++) {
       for (size_t x = 0; x < width; x++) {
-        if (i == 3){
-          imageBGRG[y+i*height][x] = ((imageOriginal[y][x][1] + imageOriginal[y][x][2]) / 2) - imageOriginal[y][x][0];
+        switch (i){
+        case 0:
+              farbe = imageOriginal[y][x][0] - ((imageOriginal[y][x][1] + imageOriginal[y][x][2]) / 2);
+              break;
+        case 1: 
+              farbe = imageOriginal[y][x][1] - ((imageOriginal[y][x][0] + imageOriginal[y][x][2]) / 2);
+              break;
+        case 2: 
+              farbe = imageOriginal[y][x][2] - ((imageOriginal[y][x][0] + imageOriginal[y][x][1]) / 2);
+              break;
+        case 3: 
+              farbe = ((imageOriginal[y][x][1] + imageOriginal[y][x][2]) / 2) - imageOriginal[y][x][0];
+              break;
         }
+        if (farbe > 0)
+          wert = farbe;
         else
-          imageBGRG[y+i*height][x] = imageOriginal[y][x][i];
+          wert = 0;
+        imageBGRG[y+i*height][x] = wert;
       }
     }
-  }
 
+  }
 }
 
 
@@ -211,6 +228,29 @@ int main(void) {
 
   bgrg_shm_einlesen(biHeight, biWidth);
 
+  int fd_imageBGRG = shm_open("/shm_fd_imageBGRG", O_CREAT | O_RDWR, 0666);
+  unsigned char (*imageBGRG)[biWidth] = mmap(NULL, biWidth * biHeight * (COMP+1), PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBGRG, 0);
+
+  unsigned char *gelbes_bild = &imageBGRG[biHeight*3][0];
+
+  // Wichtig für 2D-Arrays ohne BMP-Zeilen-Padding:
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+  while (!glfwWindowShouldClose(window)) {
+
+    int fbw, fbh;
+    glfwGetFramebufferSize(window, &fbw, &fbh);
+    glViewport(0, 0, fbw, fbh);
+
+    glRasterPos2f(-1.0f, -1.0f);
+    glPixelZoom((float)fbw / biWidth, (float)fbh / biHeight);
+
+    glDrawPixels(biWidth, biHeight, GL_LUMINANCE, GL_UNSIGNED_BYTE, gelbes_bild);
+
+    glfwSwapBuffers(window);
+    glfwPollEvents();
+  }
+  /*
   while (!glfwWindowShouldClose(window)) {
 
     int fbw, fbh;
@@ -228,7 +268,7 @@ int main(void) {
     glfwSwapBuffers(window);
     glfwPollEvents();
   }
-
+  */
   glfwTerminate();
   invalidateImage(&image);
   //invalidateImage(&image1);
