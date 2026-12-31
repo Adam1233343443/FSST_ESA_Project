@@ -1,5 +1,5 @@
 // apt install libglfw3-dev
-// gcc display.c -o display -lglfw -lGL -lm
+// gcc 00_display.c -o display -O3 -lglfw -lGL -lm
 
 #include <GLFW/glfw3.h>
 #include <stdint.h>
@@ -58,12 +58,15 @@ typedef struct {
 } t_image;
 
 typedef struct {
+    sem_t original_ready_gray;
+    sem_t original_ready_farben;
     sem_t grayscale_ready;
     sem_t farben_ready;
     sem_t blur_ready;
-    sem_t diff_ready;
-    sem_t stars_ready;
+    sem_t subtract_ready;
+    sem_t starsColored_ready;
 } t_pipeline_sync;
+
 
 
 
@@ -139,7 +142,7 @@ void printImageInfo(t_image *image){
 
 
 // Original File into Shared Memory
-void original_shm_einlesen(size_t height, size_t width, const t_image *image){
+void original_shm_einlesen(size_t height, size_t width, const t_image *image, t_pipeline_sync * sync){
   int fd_imageOriginal = shm_open("/shm_fd_imageOriginal", O_CREAT | O_RDWR, 0666);
   ftruncate(fd_imageOriginal, width * height * COMP);
   unsigned char (*imageOriginal)[width][COMP] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageOriginal, 0);
@@ -155,11 +158,14 @@ void original_shm_einlesen(size_t height, size_t width, const t_image *image){
         imageOriginal[y][x][2] = src_row[x * COMP + 2]; // R
     }
   }
+  sem_post(&sync->original_ready_gray);
+  sem_post(&sync->original_ready_farben);
 }
 
 
 // Grayscale: originales Bild
-void grayscale_filter_and_shm(size_t height, size_t width){
+void grayscale_filter_and_shm(size_t height, size_t width, t_pipeline_sync * sync){
+  sem_wait(&sync->original_ready_gray);
   int fd_imageOriginal = shm_open("/shm_fd_imageOriginal", O_RDWR, 0666);
   unsigned char (*imageOriginal)[width][COMP] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageOriginal, 0);
   
@@ -176,6 +182,7 @@ void grayscale_filter_and_shm(size_t height, size_t width){
       imageGrayscale[y][x] = (unsigned char)wert;
     }
   }
+  sem_post(&sync->grayscale_ready);
 }
 
 
@@ -228,7 +235,8 @@ double rgb_to_hsv(unsigned char b_char, unsigned char g_char, unsigned char r_ch
 
 
 // Farben-Grayscale: Blau, Rot, Gelb
-void brg_shm_einlesen(size_t height, size_t width){
+void brg_shm_einlesen(size_t height, size_t width, t_pipeline_sync * sync){
+  sem_wait(&sync->original_ready_farben);
   int fd_imageOriginal = shm_open("/shm_fd_imageOriginal", O_RDWR, 0666);
   unsigned char (*imageOriginal)[width][COMP] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageOriginal, 0);
   
@@ -257,14 +265,21 @@ void brg_shm_einlesen(size_t height, size_t width){
         else
           imageBRG[y+2*height][x] = 0;
       }
+      else{
+        imageBRG[y+0*height][x] = 0;
+        imageBRG[y+1*height][x] = 0;
+        imageBRG[y+2*height][x] = 0;
+      }
     }
   }
-
+  sem_post(&sync->farben_ready);
 }
 
 
-void blur_filter_and_shm(int start_row, int end_row, size_t height, size_t width)
+
+void blur_filter_and_shm(size_t height, size_t width, t_pipeline_sync * sync)
 {
+  sem_wait(&sync->grayscale_ready);
   int gaussianBlur_filter[3][3] = {
     {1, 2, 1},
     {2, 4, 2},
@@ -273,21 +288,21 @@ void blur_filter_and_shm(int start_row, int end_row, size_t height, size_t width
 
   int sum = 0;
 
-  int fd_imageGrayscale = shm_open("/shm_fd_imageGrayscale", O_CREAT | O_RDWR, 0666);
+  int fd_imageGrayscale = shm_open("/shm_fd_imageGrayscale", O_RDWR, 0666);
   unsigned char (*imageGrayscale)[width] = mmap(NULL, width * height, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageGrayscale, 0);
 
   int fd_imageBlur = shm_open("/shm_fd_imageBlur", O_CREAT | O_RDWR, 0666);
   ftruncate(fd_imageBlur, height * width);
   unsigned char (*imageBlur)[width] = mmap(NULL, height * width, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBlur, 0);
-
+  
   // buffer
   int fd_buffer = shm_open("/shm_fd_buffer", O_CREAT | O_RDWR, 0666);
   ftruncate(fd_buffer, height * width);
   unsigned char (*buffer)[width] = mmap(NULL, height * width, PROT_READ | PROT_WRITE, MAP_SHARED, fd_buffer, 0);
   
-  for (int i = 0; i < 10; i++)
+  for (int i = 0; i < 15; i++)
   {
-    for (int y = 1 + start_row; y < end_row - 1; y++)  // hautpschleife bild y
+    for (int y = 1; y < height - 1; y++)  // hautpschleife bild y
       {
       for (int x = 1; x < width - 1; x++)  // hauptschleife bild x
         {
@@ -311,15 +326,20 @@ void blur_filter_and_shm(int start_row, int end_row, size_t height, size_t width
     }
     memcpy(imageBlur, buffer, height * width);
   }
+  sem_post(&sync->blur_ready);
 }
 
 
+
+
+
 // Subtract: Grayscale & Blur
-void subtract_grayscale_and_blur(size_t height, size_t width){
-  int fd_imageGrayscale = shm_open("/shm_fd_imageGrayscale", O_CREAT | O_RDWR, 0666);
+void subtract_grayscale_and_blur(size_t height, size_t width, t_pipeline_sync * sync){
+  sem_wait(&sync->blur_ready);
+  int fd_imageGrayscale = shm_open("/shm_fd_imageGrayscale", O_RDWR, 0666);
   unsigned char (*imageGrayscale)[width] = mmap(NULL, width * height, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageGrayscale, 0);
 
-  int fd_imageBlur = shm_open("/shm_fd_imageBlur", O_CREAT | O_RDWR, 0666);
+  int fd_imageBlur = shm_open("/shm_fd_imageBlur", O_RDWR, 0666);
   unsigned char (*imageBlur)[width] = mmap(NULL, height * width, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBlur, 0);
   
   int fd_imageSubtract = shm_open("/shm_fd_imageSubtract", O_CREAT | O_RDWR, 0666);
@@ -327,32 +347,41 @@ void subtract_grayscale_and_blur(size_t height, size_t width){
   unsigned char (*imageSubtract)[width] = mmap(NULL, width * height, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageSubtract, 0);
   
   int wert = 0;
+  int threshold = 25;
 
-  for (int y = 0; y < height; y++)
+  for (int y = 1; y < height - 1; y++)
   {
-    for (int x = 0; x < width; x++)
+    for (int x = 1; x < width - 1; x++)
     {
-      imageSubtract[y][x] = imageGrayscale[y][x] - imageBlur[y][x];
+      wert = (int)imageGrayscale[y][x] - (int)imageBlur[y][x];
+
+      if (wert > threshold)
+        imageSubtract[y][x] = 255;
+      else
+        imageSubtract[y][x] = 0;
     }
   }
+  sem_post(&sync->subtract_ready);
 }
 
 
 // StarsColored
-void starsColored_function(size_t height, size_t width){
+void starsColored_function(size_t height, size_t width, t_pipeline_sync * sync){
+  sem_wait(&sync->subtract_ready);
+  sem_wait(&sync->farben_ready);
   int fd_imageSubtract = shm_open("/shm_fd_imageSubtract", O_RDWR, 0666);
   unsigned char (*imageSubtract)[width] = mmap(NULL, width * height, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageSubtract, 0);
 
-  int fd_imageBRG = shm_open("/shm_fd_imageBRG", O_CREAT | O_RDWR, 0666);
+  int fd_imageBRG = shm_open("/shm_fd_imageBRG", O_RDWR, 0666);
   unsigned char (*imageBRG)[width] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBRG, 0);
   
   int fd_starsColored = shm_open("/shm_fd_starsColored", O_CREAT | O_RDWR, 0666);
   ftruncate(fd_starsColored, width * height * COMP);
   unsigned char (*starsColored)[width] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_starsColored, 0);
 
-  for (int y = 0; y < height; y++)
+  for (int y = 1; y < height - 1; y++)
   {
-    for (int x = 0; x < width; x++)
+    for (int x = 1; x < width - 1; x++)
     {
       if (imageSubtract[y][x] && imageBRG[y+0*height][x])
         starsColored[y+0*height][x] = 255;
@@ -368,59 +397,73 @@ void starsColored_function(size_t height, size_t width){
         starsColored[y+2*height][x] = 255;
       else
         starsColored[y+2*height][x] = 0;
-
     }
   }
 }
 
 
-// StarsColored
-void starsCount_function(size_t height, size_t width){
-  int fd_starsColored = shm_open("/shm_fd_starsColored", O_CREAT | O_RDWR, 0666);
+// StarsCount
+void starsCount_function(size_t height, size_t width, t_pipeline_sync * sync){
+  sem_wait(&sync->starsColored_ready);
+  int fd_starsColored = shm_open("/shm_fd_starsColored", O_RDWR, 0666);
   unsigned char (*starsColored)[width] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_starsColored, 0);
   
   int fd_starsCount = shm_open("/shm_fd_starsCount", O_CREAT | O_RDWR, 0666);
   ftruncate(fd_starsCount, width * height * COMP);
   unsigned char (*starsCount)[width] = mmap(NULL, width * height * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_starsCount, 0);
 
+  for (int y = 0; y < height; y++)
+  {
+    for (int x = 0; x < width; x++)
+    {
+      
+    }
+  }
+
 
 }
 
 
 // adam
+void worker_original(size_t height, size_t width, const t_image *image, t_pipeline_sync * sync)
+{
+  original_shm_einlesen(height, width, image, sync);
+
+  exit(0);
+}
+
 void worker_grayscale(size_t height, size_t width, t_pipeline_sync * sync)
 {
-  grayscale_filter_and_shm(height, width);
+  grayscale_filter_and_shm(height, width, sync);
 
-  sem_post(&sync->grayscale_ready);
   exit(0);
 }
 
 void worker_farben(size_t height, size_t width, t_pipeline_sync * sync)
 {
-  brg_shm_einlesen(height, width);
+  brg_shm_einlesen(height, width, sync);
 
-  sem_post(&sync->farben_ready);
   exit(0);
 }
 
 void worker_blur(size_t height, size_t width, t_pipeline_sync * sync)
 {
-  sem_wait(&sync->grayscale_ready);
+  blur_filter_and_shm(height, width, sync);
 
-  blur_filter_and_shm(0, height, height, width);
-
-  sem_post(&sync->blur_ready);
   exit(0);
 }
 
 void worker_subtract(size_t height, size_t width, t_pipeline_sync * sync)
 {
-  sem_wait(&sync->blur_ready);
+  subtract_grayscale_and_blur(height, width, sync);
 
-  subtract_grayscale_and_blur(height, width);
+  exit(0);
+}
 
-  sem_post(&sync->diff_ready);
+void worker_starsColored(size_t height, size_t width, t_pipeline_sync * sync)
+{
+  starsColored_function(height, width, sync);
+
   exit(0);
 }
 //
@@ -449,16 +492,24 @@ int main(void) { // DISPATCHER!
   // adam
   t_pipeline_sync *sync = mmap(NULL, sizeof(t_pipeline_sync), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
+  sem_init(&sync->original_ready_gray, 1, 0);
+  sem_init(&sync->original_ready_farben, 1, 0);
   sem_init(&sync->grayscale_ready, 1, 0);
   sem_init(&sync->farben_ready, 1, 0);
   sem_init(&sync->blur_ready, 1, 0);
-  sem_init(&sync->diff_ready, 1, 0);
-  sem_init(&sync->stars_ready, 1, 0);
+  sem_init(&sync->subtract_ready, 1, 0);
+  sem_init(&sync->starsColored_ready, 1, 0);
   //
 
-  original_shm_einlesen(biHeight, biWidth, &image);
+  //original_shm_einlesen(biHeight, biWidth, &image);
 
   // adam
+  pid_t original_pid = fork();
+
+  if (original_pid == 0)
+    worker_original(biHeight, biWidth, &image, sync);
+
+
   pid_t grayscale_pid = fork();
 
   if (grayscale_pid == 0)
@@ -483,10 +534,18 @@ int main(void) { // DISPATCHER!
     worker_subtract(biHeight, biWidth, sync);
 
 
+  pid_t starsColored_pid = fork();
+
+  if (starsColored_pid == 0)
+    worker_starsColored(biHeight, biWidth, sync);
+
+
+  waitpid(original_pid, NULL, 0);
   waitpid(grayscale_pid, NULL, 0);
   waitpid(farben_pid, NULL, 0);
   waitpid(blur_pid, NULL, 0);
   waitpid(subtract_pid, NULL, 0);
+  waitpid(starsColored_pid, NULL, 0);
   //
 
 /*
@@ -515,11 +574,23 @@ int main(void) { // DISPATCHER!
   int fd_imageBRG = shm_open("/shm_fd_imageBRG", O_RDWR, 0666);
   unsigned char (*imageBRG)[biWidth] = mmap(NULL, biWidth * biHeight * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBRG, 0);
 
-  unsigned char *gelbes_bild = &imageBRG[biHeight*2][0];
+  int fd_imageSubtract = shm_open("/shm_fd_imageSubtract", O_CREAT | O_RDWR, 0666);
+  unsigned char (*imageSubtract)[biWidth] = mmap(NULL, biWidth * biHeight, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageSubtract, 0);
+
+  int fd_starsColored = shm_open("/shm_fd_starsColored", O_CREAT | O_RDWR, 0666);
+  unsigned char (*starsColored)[biWidth] = mmap(NULL, biWidth * biHeight * COMP, PROT_READ | PROT_WRITE, MAP_SHARED, fd_starsColored, 0);
+
+  int fd_imageBlur = shm_open("/shm_fd_imageBlur", O_CREAT | O_RDWR, 0666);
+  unsigned char (*imageBlur)[biWidth] = mmap(NULL, biHeight * biWidth, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageBlur, 0);
+
+  int fd_imageGrayscale = shm_open("/shm_fd_imageGrayscale", O_CREAT | O_RDWR, 0666);
+  unsigned char (*imageGrayscale)[biWidth] = mmap(NULL, biWidth * biHeight, PROT_READ | PROT_WRITE, MAP_SHARED, fd_imageGrayscale, 0);
+
+  unsigned char *gelbes_bild = &imageSubtract[0*biHeight][0];
 
   // Wichtig für 2D-Arrays ohne BMP-Zeilen-Padding:
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
+/*
   while (!glfwWindowShouldClose(window)) {
 
     int fbw, fbh;
@@ -533,7 +604,48 @@ int main(void) { // DISPATCHER!
 
     glfwSwapBuffers(window);
     glfwPollEvents();
+  }*/
+
+int modus = 0;
+int letzter_modus = -1;
+
+const char *titel[] = {
+    "1: Grayscale", "2: Blur", "3: Subtract",
+    "4: Stars Blau", "5: Stars Rot", "6: Stars Gelb"
+};
+unsigned char *bilder[] = {
+    &imageGrayscale[0][0],
+    &imageBlur[0][0],
+    &imageSubtract[0][0],
+    &starsColored[0 * biHeight][0],
+    &starsColored[1 * biHeight][0],
+    &starsColored[2 * biHeight][0]
+};
+
+while (!glfwWindowShouldClose(window)) {
+  for (int k = 0; k < 6; k++) {
+    if (glfwGetKey(window, GLFW_KEY_1 + k) == GLFW_PRESS)
+      modus = k;
   }
+  if (modus != letzter_modus) {
+    glfwSetWindowTitle(window, titel[modus]);
+    letzter_modus = modus;
+  }
+
+  int fbw, fbh;
+  glfwGetFramebufferSize(window, &fbw, &fbh);
+  glViewport(0, 0, fbw, fbh);
+
+  glClear(GL_COLOR_BUFFER_BIT);
+
+  glRasterPos2f(-1.0f, -1.0f);
+  glPixelZoom((float)fbw / biWidth, (float)fbh / biHeight);
+
+  glDrawPixels(biWidth, biHeight, GL_LUMINANCE, GL_UNSIGNED_BYTE, bilder[modus]);
+
+  glfwSwapBuffers(window);
+  glfwPollEvents();
+}
   
 
 
